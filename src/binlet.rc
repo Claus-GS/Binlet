@@ -1,0 +1,15 @@
+#include <windows.h>
+1 ICON "binlet.ico"
+1 RT_MANIFEST "binlet.manifest"
+1 VERSIONINFO
+FILEVERSION 0,6,1,0
+PRODUCTVERSION 0,6,1,0
+{
+  BLOCK "StringFileInfo" { BLOCK "040904b0" {
+    VALUE "FileDescription", "Binlet: desktop icon groups"
+    VALUE "ProductName", "Binlet"
+    VALUE "FileVersion", "0.6.1"
+    VALUE "ProductVersion", "0.6.1"
+  } }
+  BLOCK "VarFileInfo" { VALUE "Translation", 0x409, 1200 }
+}
