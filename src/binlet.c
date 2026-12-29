@@ -201,6 +201,7 @@ typedef struct {
     HANDLE watch;
     WCHAR name[NAMELEN];
     int x, y, w, hgt, dpi, roll, tint, scroll, hover, n, iconpx;
+    DWORD cut;                                          /* which parts other bins cover, as last drawn */
     int mark;                                           /* where a dragged icon would land, or -1 */
     BOOL tried, dirty;
     BOOL peek;                                          /* rolled up, but open while the mouse is on it */
@@ -392,9 +393,42 @@ static void cell(const Bin *f, int w, int i, RECT *r)
     r->bottom = r->top + S(f, CELLH);
 }
 
+/* Bins are see-through, so one lying over another would show it. The lower one leaves
+ * out the covered part instead. Finds the parts of f under other bins; returns a mark
+ * that changes when they do. */
+static BOOL above(const Bin *g, const Bin *f)
+{
+    HWND h = f->h;
+    while ((h = GetWindow(h, GW_HWNDPREV)) != NULL) if (h == g->h) return TRUE;
+    return FALSE;
+}
+static DWORD covered(const Bin *f, RECT *c, int *n)
+{
+    RECT me, r;
+    DWORD mark = 0;
+    *n = 0;
+    place(f, &me);
+    for (int i = 0; i < nF; i++) {
+        if (F[i] == f || !F[i]->h) continue;
+        place(F[i], &r);
+        if (r.left < me.left) r.left = me.left;
+        if (r.top < me.top) r.top = me.top;
+        if (r.right > me.right) r.right = me.right;
+        if (r.bottom > me.bottom) r.bottom = me.bottom;
+        if (r.left >= r.right || r.top >= r.bottom || !above(F[i], f)) continue;
+        SetRect(&c[*n], r.left - me.left, r.top - me.top, r.right - me.left, r.bottom - me.top);
+        mark = (mark ^ (DWORD)(c[*n].left * 31 + c[*n].top * 1009 + c[*n].right * 65599 + c[*n].bottom * 16777619 + 1)) * 2654435761u;
+        ++*n;
+    }
+    return mark;
+}
+
 static void draw(Bin *f)
 {
+    static RECT cuts[MAXF];
+    int ncut;
     if (!f->h) return;
+    f->cut = covered(f, cuts, &ncut);
     RECT r;
     place(f, &r);
     int w = r.right - r.left, h = r.bottom - r.top, th = S(f, TITLE), rad = S(f, 8);
@@ -507,6 +541,9 @@ static void draw(Bin *f)
             if (k < 16) px[y * w + x] = k ? fade(px[y * w + x], k) : 0x01000000;    /* invisible, but still takes the mouse */
         }
     }
+    for (int i = 0; i < ncut; i++)
+        for (int y = cuts[i].top; y < cuts[i].bottom && y < h; y++)
+            for (int x = cuts[i].left; x < cuts[i].right && x < w; x++) px[y * w + x] = 0;
     POINT at = { r.left, r.top }, zero = { 0, 0 };
     SIZE sz = { w, h };
     BLENDFUNCTION bf = { AC_SRC_OVER, 0, 255, AC_SRC_ALPHA };
@@ -518,6 +555,21 @@ done:
     DeleteDC(tdc);
     if (bm) DeleteObject(bm);
     if (tm) DeleteObject(tm);
+}
+
+/* After a bin moved, opened or closed: redraw those that are covered differently now. */
+static void recut(void)
+{
+    static RECT c[MAXF];
+    int n;
+    for (int i = 0; i < nF; i++) if (F[i]->h && covered(F[i], c, &n) != F[i]->cut) draw(F[i]);
+}
+
+/* Over the other bins by lowering them, never by rising over apps. */
+static void bring_up(const Bin *f)
+{
+    for (int i = 0; i < nF; i++)
+        if (F[i] != f && F[i]->h && above(F[i], f)) SetWindowPos(F[i]->h, f->h, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
 }
 
 /* ---------- contents ---------- */
@@ -750,6 +802,7 @@ static void sync_root(void)
         FindClose(h);
     }
     for (int i = had - 1; i >= 0; i--) if (!seen[i]) drop_bin(i);
+    recut();
 }
 
 static void sync_all(void)
@@ -836,6 +889,7 @@ static void attach(void)
     attached = TRUE;
     watch_desktop();
     for (int i = 0; i < nF; i++) open_window(F[i]);
+    recut();
 }
 
 /* ---------- mouse ---------- */
@@ -997,9 +1051,11 @@ static void track(Bin *f)
     } else if (mode == MOVE) {
         int x = magnet(f, act_r.left + dx, act_r.right - act_r.left, FALSE), y = magnet(f, act_r.top + dy, act_r.bottom - act_r.top, TRUE);
         if ((!dx && !dy) || (x == f->x && y == f->y)) return;
+        if (!act_moved) bring_up(f);
         act_moved = TRUE;
         f->x = x; f->y = y;
         SetWindowPos(f->h, NULL, x, y, 0, 0, SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE);
+        recut();
     } else if (mode == SIZE_) {
         int l = act_r.left, r = act_r.right, b = act_r.top + f->hgt, mw = S(f, CELLW + 2 * PAD), mh = S(f, TITLE + CELLH + PAD);
         if (act_edge & E_B) b = magnet(f, act_r.bottom + dy, 0, TRUE);
@@ -1008,9 +1064,11 @@ static void track(Bin *f)
         if (r - l < mw) { if (act_edge & E_L) l = r - mw; else r = l + mw; }
         if (b - act_r.top < mh) b = act_r.top + mh;
         if ((!dx && !dy) || (f->x == l && f->w == r - l && f->hgt == b - act_r.top)) return;
+        if (!act_moved) bring_up(f);
         act_moved = TRUE;
         f->x = l; f->y = act_r.top; f->w = r - l; f->hgt = b - act_r.top;
         draw(f);
+        recut();
     }
 }
 
@@ -1031,10 +1089,9 @@ static void set_peek(Bin *f, BOOL on)
     if (f->peek == on) return;
     f->peek = on;
     f->hover = -1;
-    if (on)                                             /* show over other bins by lowering them, never by rising over apps */
-        for (int i = 0; i < nF; i++)
-            if (F[i] != f && F[i]->h) SetWindowPos(F[i]->h, f->h, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+    if (on) bring_up(f);
     draw(f);
+    recut();
 }
 
 static void hover(Bin *f, int i) { if (i != f->hover) { f->hover = i; draw(f); } }
@@ -1099,7 +1156,7 @@ static LRESULT CALLBACK box_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (i == DRAG) { GetCursorPos(&p); if (ghost) { DestroyWindow(ghost); ghost = NULL; } drop_item(f, act_item, p); }
         else if (i == PRESS && oneclick) open_item(f, act_item);
         ReleaseCapture();
-        if (act_moved) { set_dpi(f, GetDpiForWindow(h)); want_icons(f); save(f); draw(f); }
+        if (act_moved) { set_dpi(f, GetDpiForWindow(h)); want_icons(f); save(f); draw(f); recut(); }
         return 0;
     case WM_CAPTURECHANGED: end_action(); return 0;
     case WM_LBUTTONDBLCLK:
@@ -1138,6 +1195,7 @@ static LRESULT CALLBACK box_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (act != f) { f->x = r->left; f->y = r->top; }
         want_icons(f);
         draw(f);
+        recut();
         return 0;
     }
     case WM_NCDESTROY:
@@ -1182,6 +1240,7 @@ static LRESULT CALLBACK host_proc(HWND h, UINT m, WPARAM w, LPARAM l)
                 F[i]->hold = F[i]->roll && mouse_in(F[i]);
                 F[i]->peek = FALSE;
                 F[i]->hover = -1;
+                if (!F[i]->roll) bring_up(F[i]);
                 if (F[i]->hold) track_leave(F[i]->h);
             }
             else if (l >= C_TINT && l < C_TINT + NTINT) F[i]->tint = (int)l - C_TINT;
@@ -1192,6 +1251,8 @@ static LRESULT CALLBACK host_proc(HWND h, UINT m, WPARAM w, LPARAM l)
             }
             save(F[i]);
             draw(F[i]);
+            recut();
+            break;
         }
         return 0;
     case WM_DISPLAYCHANGE:
@@ -1201,6 +1262,7 @@ static LRESULT CALLBACK host_proc(HWND h, UINT m, WPARAM w, LPARAM l)
         if (w == SPI_SETHIGHCONTRAST) for (int i = 0; i < nF; i++) draw(F[i]);
         if (m == WM_DISPLAYCHANGE || w == SPI_SETDESKWALLPAPER) attach();
         if (m == WM_DISPLAYCHANGE) for (int i = 0; i < nF; i++) { load(F[i]); if (F[i]->h) set_dpi(F[i], GetDpiForWindow(F[i]->h)); want_icons(F[i]); draw(F[i]); }
+        recut();
         return 0;
     case WM_SYSCOLORCHANGE: for (int i = 0; i < nF; i++) draw(F[i]); return 0;
     case WM_CLOSE: PostQuitMessage(0); return 0;
