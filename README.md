@@ -1,8 +1,8 @@
 # Binlet
 
-![Six rolled-up bins](docs/bins-closed.png)
+![Six rolled-up bins on the desktop](docs/bins-closed.png)
 
-![An open bin with three icons, above three rolled-up bins](docs/bins.png)
+![An open bin with three icons on the desktop, above rolled-up bins](docs/bins.png)
 
 
 Groups your desktop icons into bins, on Windows 10/11, at next to no cost when you are not touching them.
