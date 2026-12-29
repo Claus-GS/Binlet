@@ -2,6 +2,8 @@
 
 ![An open bin with three icons, above three rolled-up bins](docs/bins.png)
 
+![Six rolled-up bins](docs/bins-closed.png)
+
 Groups your desktop icons into bins, on Windows 10/11, at next to no cost when you are not touching them.
 
 ## Use
